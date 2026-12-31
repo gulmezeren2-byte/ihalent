@@ -421,7 +421,8 @@ def fetch_bulletin_cmd(
 
     One file per working day and tender type, at least two seconds apart, never
     twice. It stops, without retrying, if the page asks for human verification
-    or refuses the request (exit 3), or on a network or server error (exit 4).
+    or a sign-in, or refuses the request (exit 3), or on a network or server
+    error or a changed page (exit 4).
     Days with no bulletin are listed (exit 1)."""
     from datetime import date as _date
 
@@ -472,10 +473,11 @@ def daily_cmd(
     public holiday, is listed and is not an error; a whole window without one is
     (exit 1), since that is how a changed page would look.
 
-    If the page asks for human verification or refuses, it stops and leaves
-    ihalent-stopped.txt in FOLDER; later runs do not contact the page until that
-    file is deleted (exit 3). Exit 4 on a network or server error, which the next
-    run tries again; exit 1 if a file did not read completely."""
+    If the page asks for human verification or a sign-in, or refuses, it stops
+    and leaves ihalent-stopped.txt in FOLDER; later runs do not contact the page
+    until that file is deleted (exit 3). Exit 4 on a network or server error or
+    a changed page, which the next run tries again; exit 1 if a file did not
+    read completely."""
     from datetime import date as _date
     from datetime import datetime, timedelta
 
@@ -487,8 +489,8 @@ def daily_cmd(
     if stop.is_file():
         _err.print(
             f"[bold red]stopped:[/bold red] {escape(str(stop))} is there, so the bulletin "
-            "page was not contacted: an earlier run met a verification screen or a "
-            "refusal. Delete that file to try again."
+            "page was not contacted: an earlier run met a verification screen, a "
+            "sign-in page or a refusal. Delete that file to try again."
         )
         code = 3
     else:

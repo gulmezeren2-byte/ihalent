@@ -20,6 +20,8 @@ from ihalent.cli import app
 from ihalent.fetch import (
     AccessBlocked,
     NoBulletin,
+    PageChanged,
+    SignInRequired,
     bulletin_filename,
     fetch_bulletin,
     fetch_range,
@@ -39,26 +41,34 @@ TODAY = date(2026, 11, 13)  # a Friday
 
 
 class FakeResponse(io.BytesIO):
-    def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, body: bytes, headers: dict[str, str] | None = None,
+        url: str = fetch.BULLETIN_PAGE,
+    ) -> None:
         super().__init__(body)
         self.headers = Message()
         for k, v in (headers or {}).items():
             self.headers[k] = v
+        self.url = url
+
+    def geturl(self) -> str:  # where the answer came from, after any redirect
+        return self.url
 
 
 class FakeOpener:
     """Answers GET with the form page and POST with whatever ``serve`` returns."""
 
-    def __init__(self, serve: Any, page: bytes = PAGE) -> None:
+    def __init__(self, serve: Any, page: bytes = PAGE, page_url: str = fetch.BULLETIN_PAGE) -> None:
         self.serve = serve
         self.page = page
+        self.page_url = page_url
         self.posts: list[dict[str, str]] = []
         self.calls = 0
 
     def open(self, req: urllib.request.Request, timeout: float = 0) -> FakeResponse:
         self.calls += 1
         if req.data is None:
-            return FakeResponse(self.page)
+            return FakeResponse(self.page, url=self.page_url)
         form = dict(urllib.parse.parse_qsl(req.data.decode("ascii"), keep_blank_values=True))
         self.posts.append(form)
         result = self.serve(form)
@@ -114,6 +124,113 @@ def test_a_verification_screen_stops_everything(tmp_path: Path) -> None:
     with pytest.raises(AccessBlocked):
         fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
     assert op.posts == []  # nothing was submitted to the verification page
+
+
+# Issue #1, 12 December 2026: the page was reported to redirect (302) to EKAP's
+# sign-in. The address and markup below are stand-ins, not a capture of that page.
+SIGN_IN_URL = "https://ekap.kik.gov.tr/EKAP/Login.aspx?ReturnUrl=%2fekap%2filan%2fbultenindirme.aspx"
+SIGN_IN_PAGE = b"""<html><body><form method="post" action="./Login.aspx" id="aspnetForm">
+<input type="hidden" name="__EVENTVALIDATION" value="zzz" />
+<a href="#">e-Devlet ile Giri\xc5\x9f</a></form></body></html>"""
+
+
+def test_a_redirect_to_sign_in_stops_and_says_so(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=SIGN_IN_PAGE, page_url=SIGN_IN_URL)
+    with pytest.raises(SignInRequired, match="sign-in page") as caught:
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+    assert op.posts == []  # its form looks like ours; nothing was submitted to it
+    assert "ReturnUrl" not in str(caught.value)  # the query string is not echoed
+
+
+def test_a_sign_in_page_is_known_by_its_text_too(tmp_path: Path) -> None:
+    op = FakeOpener(
+        lambda form: zip_named("x.zip"), page=SIGN_IN_PAGE,
+        page_url="https://ekap.kik.gov.tr/EKAP/Default.aspx",
+    )
+    with pytest.raises(SignInRequired):
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
+def test_a_sign_in_page_at_the_bulletin_address_stops_the_range(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=SIGN_IN_PAGE)  # no redirect
+    report = fetch_range(
+        date(2026, 11, 9), date(2026, 11, 13), list(fetch.TYPE_CODE), tmp_path,
+        opener=op, today=TODAY, sleep=lambda s: None,
+    )
+    assert report.blocked and "sign-in page" in report.blocked
+    assert op.calls == 1 and op.posts == [] and report.unavailable == []
+
+
+def test_a_sign_in_page_answering_the_form_at_the_same_address_stops(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: FakeResponse(SIGN_IN_PAGE))
+    with pytest.raises(SignInRequired):
+        fetch_bulletin(date(2026, 11, 10), TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
+def test_another_form_at_the_bulletin_address_is_not_submitted(tmp_path: Path) -> None:
+    page = PAGE.replace(b"ddlstBxIhaleTur", b"ddlBaska")
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=page)
+    with pytest.raises(PageChanged):
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+    assert op.posts == []
+
+
+def test_the_form_coming_back_with_its_menu_is_a_day_without_a_bulletin(tmp_path: Path) -> None:
+    page = PAGE.replace(b"<form", b'<a href="/EKAP/Login.aspx">Giri\xc5\x9f</a><form')
+    op = FakeOpener(lambda form: FakeResponse(page), page=page)
+    with pytest.raises(NoBulletin):
+        fetch_bulletin(date(2026, 11, 10), TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
+def test_a_sign_in_redirect_after_the_form_is_sent_stops_too(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: FakeResponse(SIGN_IN_PAGE, url=SIGN_IN_URL))
+    with pytest.raises(SignInRequired):
+        fetch_bulletin(date(2026, 11, 10), TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
+def test_the_pages_own_sign_in_link_is_not_a_sign_in_page(tmp_path: Path) -> None:
+    page = PAGE.replace(b"<form", b'<a href="/EKAP/Login.aspx">Giri\xc5\x9f</a><form')
+    op = FakeOpener(lambda form: zip_named("BULTEN_13112026_YAPIM.zip"), page=page)
+    assert fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY).downloaded
+
+
+def test_a_redirect_elsewhere_is_a_changed_page(tmp_path: Path) -> None:
+    op = FakeOpener(
+        lambda form: zip_named("x.zip"), page=b"<html>Bak\xc4\xb1m</html>",
+        page_url="https://ekap.kik.gov.tr/EKAP/Bakim.aspx",
+    )
+    with pytest.raises(PageChanged, match="redirected to ekap.kik.gov.tr/EKAP/Bakim.aspx"):
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+    assert op.posts == []
+
+
+def test_a_page_without_the_form_is_a_changed_page(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=b"<html><form></form></html>")
+    with pytest.raises(PageChanged, match="expected form"):
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+    assert not isinstance(PageChanged("x"), NoBulletin)  # never "a day without a bulletin"
+
+
+@pytest.mark.parametrize(
+    ("page", "page_url", "field"),
+    [
+        (SIGN_IN_PAGE, SIGN_IN_URL, "blocked"),
+        (b"<html><form></form></html>", fetch.BULLETIN_PAGE, "failed"),
+    ],
+)
+def test_a_sign_in_or_changed_page_stops_the_range_at_the_first_request(
+    tmp_path: Path, page: bytes, page_url: str, field: str
+) -> None:
+    # Before, each of these read as "no bulletin that day", so a week of every
+    # tender type was asked for, one request after another, and nothing said why.
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=page, page_url=page_url)
+    report = fetch_range(
+        date(2026, 11, 9), date(2026, 11, 13), list(fetch.TYPE_CODE), tmp_path,
+        opener=op, today=TODAY, sleep=lambda s: None,
+    )
+    assert getattr(report, field)
+    assert op.calls == 1
+    assert report.unavailable == [] and report.results == []
 
 
 @pytest.mark.parametrize("code", [403, 428, 429])

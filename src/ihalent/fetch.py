@@ -3,8 +3,10 @@
 This is the one place ihalent touches the network, and it is kept narrow on
 purpose: one public page, the files KİK publishes there for anyone to download,
 one file per request, at a human pace. It never tries to get past a
-verification screen. If the page ever asks a visitor to prove they are human,
-or refuses the request, it stops and says so — it does not retry.
+verification screen or a sign-in. If the page ever asks a visitor to prove they
+are human or to sign in, or refuses the request, it stops and says so — it does
+not retry. A page that has changed in some other way stops the run too, with its
+own error, so it is never mistaken for a day without a bulletin.
 
 Every download is checked before it is kept: it must be a ZIP and carry the
 requested date and tender type in its name, because a malformed request makes
@@ -33,6 +35,7 @@ _PREFIX = "ctl00$ContentPlaceHolder1$"
 _TYPE_FIELD = _PREFIX + "ddlstBxIhaleTur"
 _DATE_FIELD = _PREFIX + "etBultenTarihi$EkapTakvimTextBox_etBultenTarihi"
 _ARCHIVE_BUTTON = _PREFIX + "btnYukle"
+_FORM_MARK = b"ddlstBxIhaleTur"  # the tender type list: only the bulletin form has it
 
 # Codes and names as the page uses them.
 TYPE_CODE = {
@@ -55,6 +58,11 @@ _CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:AES128-GCM-SHA256:AES256-GCM-
 _VERIFICATION = re.compile(
     r"turnstile|g-recaptcha|hcaptcha|cf-chl|challenge-platform|captcha", re.IGNORECASE
 )
+# How a sign-in page shows itself, in its address or its text. Not looked for in
+# an answer that holds the bulletin form: that page's own menu has a "Giriş" link.
+_SIGN_IN = re.compile(
+    r"login|giri[sş]|oturum|e-?devlet|turkiye\.gov\.tr|e-?imza", re.IGNORECASE
+)
 MIN_PAUSE_SECONDS = 2.0
 
 
@@ -64,6 +72,14 @@ class FetchError(RuntimeError):
 
 class AccessBlocked(FetchError):
     """The page asked for human verification or refused the request. Stop."""
+
+
+class SignInRequired(AccessBlocked):
+    """The page sent the visitor to a sign-in page. Stop; there is no signing in here."""
+
+
+class PageChanged(FetchError):
+    """The page is not the bulletin form any more (moved, or rebuilt)."""
 
 
 class NoBulletin(FetchError):
@@ -117,7 +133,8 @@ def _user_agent() -> str:
     return f"ihalent/{__version__}"
 
 
-def _call(opener: Opener, req: urllib.request.Request) -> tuple[bytes, dict[str, str]]:
+def _call(opener: Opener, req: urllib.request.Request) -> tuple[bytes, dict[str, str], str]:
+    """The body, the headers and the address that answered (after any redirect)."""
     try:
         resp = opener.open(req, timeout=60)
     except urllib.error.HTTPError as exc:
@@ -131,13 +148,29 @@ def _call(opener: Opener, req: urllib.request.Request) -> tuple[bytes, dict[str,
     with resp:
         body = resp.read()
         headers = {k.lower(): v for k, v in resp.headers.items()}
-    return body, headers
+        url = resp.geturl()
+    return body, headers, url
 
 
-def _check_page(body: bytes) -> None:
+def _check_page(body: bytes, url: str) -> None:
+    """Stop if the answer is a verification screen, a sign-in page or another page."""
     head = body[:200_000].decode("utf-8", errors="replace")
     if _VERIFICATION.search(head):
         raise AccessBlocked("the bulletin page now asks for human verification; stopping")
+    got = urllib.parse.urlsplit(url)
+    want = urllib.parse.urlsplit(BULLETIN_PAGE)
+    moved = (got.netloc.lower(), got.path.lower()) != (want.netloc.lower(), want.path.lower())
+    if not moved and _FORM_MARK in body:
+        return
+    where = f"{got.netloc}{got.path}"  # no query string: it can carry a session token
+    if _SIGN_IN.search(where) or _SIGN_IN.search(head):
+        raise SignInRequired(
+            f"the bulletin page now sends visitors to a sign-in page ({where}); stopping. "
+            "ihalent does not sign in: download the bulletins by hand and read them "
+            "with `ihalent ingest-bulletin`"
+        )
+    if moved:
+        raise PageChanged(f"the bulletin page redirected to {where}; it may have moved")
 
 
 def fetch_bulletin(
@@ -161,13 +194,13 @@ def fetch_bulletin(
 
     op: Opener = opener or default_opener()
     agent = {"User-Agent": _user_agent()}
-    page, _ = _call(op, urllib.request.Request(BULLETIN_PAGE, headers=agent))
-    _check_page(page)
+    page, _, page_url = _call(op, urllib.request.Request(BULLETIN_PAGE, headers=agent))
+    _check_page(page, page_url)
     parser = _HiddenFields()
     parser.feed(page.decode("utf-8", errors="replace"))
     form = dict(parser.fields)
-    if "__EVENTVALIDATION" not in form:
-        raise NoBulletin("the bulletin page no longer has the expected form")
+    if "__EVENTVALIDATION" not in form or _FORM_MARK not in page:
+        raise PageChanged("the bulletin page no longer has the expected form")
 
     if day == (today or date.today()):
         form.update({
@@ -185,9 +218,9 @@ def fetch_bulletin(
         headers={**agent, "Referer": BULLETIN_PAGE,
                  "Content-Type": "application/x-www-form-urlencoded"},
     )
-    body, headers = _call(op, req)
+    body, headers, body_url = _call(op, req)
     if body[:2] != b"PK":
-        _check_page(body)
+        _check_page(body, body_url)
         raise NoBulletin(f"no {FILE_TAG[kind]} bulletin for {day:%d.%m.%Y} (the page sent no file)")
     m = re.search(r'filename="?([^";]+)', headers.get("content-disposition", ""))
     got = m.group(1).strip() if m else ""
@@ -214,8 +247,8 @@ def weekdays(start: date, end: date) -> Iterator[date]:
 class FetchReport:
     results: list[FetchResult]
     unavailable: list[tuple[date, str]]
-    blocked: str | None = None  # verification or refusal: stop, do not retry
-    failed: str | None = None  # network or server error: stopped, safe to run again later
+    blocked: str | None = None  # verification, sign-in or refusal: stop, do not retry
+    failed: str | None = None  # network or server error, or a changed page: stopped
 
 
 def fetch_range(
@@ -234,7 +267,7 @@ def fetch_range(
     ``kind`` is one tender type or several; each day gets every type asked for.
     Waits at least two seconds between downloads, skips files already on disk,
     records days with no bulletin and carries on, and stops at the first sign of
-    verification or refusal."""
+    verification, a sign-in page, a refusal or a changed page."""
     kinds = [kind] if isinstance(kind, TenderType) else list(kind)
     report = FetchReport([], [])
     op: Opener = opener or default_opener()
