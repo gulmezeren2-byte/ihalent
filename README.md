@@ -156,8 +156,9 @@ Register-ScheduledTask -TaskName ihalent-daily -Action $run -Trigger $when -Sett
 
 A public holiday just shows as a day with no bulletin; a whole week without one exits 1,
 because that is also how a changed page would look. If the page ever asks for human
-verification or refuses, `daily` stops and leaves `ihalent-stopped.txt` in the folder;
-later runs don't contact the page until you delete that file.
+verification or a sign-in, or refuses, `daily` stops and leaves `ihalent-stopped.txt` in
+the folder; later runs don't contact the page until you delete that file. A page that has
+moved or lost its form stops the run with its own message (exit 4).
 
 **Lots.** A tender awarded in parts (kısmi teklif) gets one notice per lot, and the lots
 come out on different days, each printing the tender-wide estimate. ihalent merges them
@@ -237,9 +238,9 @@ if you'd rather script it.
   `fetch-bulletin` and `daily` is a pure function of the files you give it. They ask one
   public page for the files KİK publishes there for anyone: one file per working day and
   tender type, at least two seconds apart, never twice. If that page ever asks for human
-  verification or refuses a request, they stop and say so — they do not retry (`daily`
-  leaves a file that keeps later runs from trying), and ihalent will not ship a way
-  around such a check.
+  verification or a sign-in, or refuses a request, they stop and say so — they do not
+  retry (`daily` leaves a file that keeps later runs from trying), and ihalent will not
+  ship a way around such a check or sign in for you.
 - **Company-name folding is conservative on purpose.** It merges legal-form suffixes and
   Turkish spelling variants, and it would rather show two rows for one firm than one row for
   two — so `firm` reports how many distinct spellings a query matched, and warns you if that

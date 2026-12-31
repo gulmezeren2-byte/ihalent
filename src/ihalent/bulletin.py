@@ -2,7 +2,7 @@
 
 KİK publishes every tender result in a daily bulletin, one file per tender type,
 on EKAP's bulletin page. That bulletin is the statutory place of publication
-(Law 4734, Art. 47), it needs no login, and it prints each result notice in full:
+(Law 4734, Art. 47), and it prints each result notice in full:
 estimate, contract price, winner, bid counts.
 
 A day's download is a ZIP with two PDFs; the one named ``*_SONUC.pdf`` holds the

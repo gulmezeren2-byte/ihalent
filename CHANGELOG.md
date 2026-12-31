@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **A sign-in page or a changed bulletin page now stops the run and says so (issue #1).**
+  Since early December 2026 EKAP's old bulletin address
+  (`ekap.kik.gov.tr/ekap/ilan/bultenindirme.aspx`) redirects to the new EKAP site
+  (checked on 31 December 2026: two redirects, ending at `ekapv2.kik.gov.tr`), and a
+  user reported landing on its sign-in page. `fetch-bulletin` and `daily` read that as
+  "no bulletin that day", so they went on to ask for every day and tender type in the
+  window, and then said only that nothing was found. Now the first redirected answer
+  stops the run: a sign-in page raises `SignInRequired` (exit 3, and `daily` leaves
+  `ihalent-stopped.txt`), and a page that has moved or lost its form raises
+  `PageChanged` (exit 4) instead of `NoBulletin`. The message names where the page sent
+  the visitor, without the query string. ihalent does not sign in.
+- **This does not bring automatic download back.** Whether the new site still offers
+  the bulletin files without signing in is not known: from the machine this was written
+  on, the new site answered with its request-quota error. Bulletin ZIPs or PDFs
+  downloaded by hand still read with `ihalent ingest-bulletin`.
+
 ## 0.5.1 — 2026-11-18
 
 - **Private individuals' names reduced to initials in the shipped examples and tests.**
