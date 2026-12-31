@@ -35,6 +35,7 @@ _PREFIX = "ctl00$ContentPlaceHolder1$"
 _TYPE_FIELD = _PREFIX + "ddlstBxIhaleTur"
 _DATE_FIELD = _PREFIX + "etBultenTarihi$EkapTakvimTextBox_etBultenTarihi"
 _ARCHIVE_BUTTON = _PREFIX + "btnYukle"
+_FORM_MARK = b"ddlstBxIhaleTur"  # the tender type list: only the bulletin form has it
 
 # Codes and names as the page uses them.
 TYPE_CODE = {
@@ -57,8 +58,8 @@ _CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:AES128-GCM-SHA256:AES256-GCM-
 _VERIFICATION = re.compile(
     r"turnstile|g-recaptcha|hcaptcha|cf-chl|challenge-platform|captcha", re.IGNORECASE
 )
-# How a sign-in page shows itself, in its address or its text. Only looked for
-# after a redirect: the bulletin page's own menu has a "Giriş" link.
+# How a sign-in page shows itself, in its address or its text. Not looked for in
+# an answer that holds the bulletin form: that page's own menu has a "Giriş" link.
 _SIGN_IN = re.compile(
     r"login|giri[sş]|oturum|e-?devlet|turkiye\.gov\.tr|e-?imza", re.IGNORECASE
 )
@@ -158,7 +159,8 @@ def _check_page(body: bytes, url: str) -> None:
         raise AccessBlocked("the bulletin page now asks for human verification; stopping")
     got = urllib.parse.urlsplit(url)
     want = urllib.parse.urlsplit(BULLETIN_PAGE)
-    if (got.netloc.lower(), got.path.lower()) == (want.netloc.lower(), want.path.lower()):
+    moved = (got.netloc.lower(), got.path.lower()) != (want.netloc.lower(), want.path.lower())
+    if not moved and _FORM_MARK in body:
         return
     where = f"{got.netloc}{got.path}"  # no query string: it can carry a session token
     if _SIGN_IN.search(where) or _SIGN_IN.search(head):
@@ -167,7 +169,8 @@ def _check_page(body: bytes, url: str) -> None:
             "ihalent does not sign in: download the bulletins by hand and read them "
             "with `ihalent ingest-bulletin`"
         )
-    raise PageChanged(f"the bulletin page redirected to {where}; it may have moved")
+    if moved:
+        raise PageChanged(f"the bulletin page redirected to {where}; it may have moved")
 
 
 def fetch_bulletin(
@@ -196,7 +199,7 @@ def fetch_bulletin(
     parser = _HiddenFields()
     parser.feed(page.decode("utf-8", errors="replace"))
     form = dict(parser.fields)
-    if "__EVENTVALIDATION" not in form:
+    if "__EVENTVALIDATION" not in form or _FORM_MARK not in page:
         raise PageChanged("the bulletin page no longer has the expected form")
 
     if day == (today or date.today()):

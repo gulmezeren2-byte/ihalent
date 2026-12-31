@@ -8,8 +8,8 @@
   (checked on 31 December 2026: two redirects, ending at `ekapv2.kik.gov.tr`), and a
   user reported landing on its sign-in page. `fetch-bulletin` and `daily` read that as
   "no bulletin that day", so they went on to ask for every day and tender type in the
-  window, and then said only that nothing was found. Now the first redirected answer
-  stops the run: a sign-in page raises `SignInRequired` (exit 3, and `daily` leaves
+  window, and then said only that nothing was found. Now the first such answer stops
+  the run, redirected or not: a sign-in page raises `SignInRequired` (exit 3, and `daily` leaves
   `ihalent-stopped.txt`), and a page that has moved or lost its form raises
   `PageChanged` (exit 4) instead of `NoBulletin`. The message names where the page sent
   the visitor, without the query string. ihalent does not sign in.

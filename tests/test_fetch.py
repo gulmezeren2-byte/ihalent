@@ -151,6 +151,37 @@ def test_a_sign_in_page_is_known_by_its_text_too(tmp_path: Path) -> None:
         fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
 
 
+def test_a_sign_in_page_at_the_bulletin_address_stops_the_range(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=SIGN_IN_PAGE)  # no redirect
+    report = fetch_range(
+        date(2026, 11, 9), date(2026, 11, 13), list(fetch.TYPE_CODE), tmp_path,
+        opener=op, today=TODAY, sleep=lambda s: None,
+    )
+    assert report.blocked and "sign-in page" in report.blocked
+    assert op.calls == 1 and op.posts == [] and report.unavailable == []
+
+
+def test_a_sign_in_page_answering_the_form_at_the_same_address_stops(tmp_path: Path) -> None:
+    op = FakeOpener(lambda form: FakeResponse(SIGN_IN_PAGE))
+    with pytest.raises(SignInRequired):
+        fetch_bulletin(date(2026, 11, 10), TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
+def test_another_form_at_the_bulletin_address_is_not_submitted(tmp_path: Path) -> None:
+    page = PAGE.replace(b"ddlstBxIhaleTur", b"ddlBaska")
+    op = FakeOpener(lambda form: zip_named("x.zip"), page=page)
+    with pytest.raises(PageChanged):
+        fetch_bulletin(TODAY, TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+    assert op.posts == []
+
+
+def test_the_form_coming_back_with_its_menu_is_a_day_without_a_bulletin(tmp_path: Path) -> None:
+    page = PAGE.replace(b"<form", b'<a href="/EKAP/Login.aspx">Giri\xc5\x9f</a><form')
+    op = FakeOpener(lambda form: FakeResponse(page), page=page)
+    with pytest.raises(NoBulletin):
+        fetch_bulletin(date(2026, 11, 10), TenderType.WORKS, tmp_path, opener=op, today=TODAY)
+
+
 def test_a_sign_in_redirect_after_the_form_is_sent_stops_too(tmp_path: Path) -> None:
     op = FakeOpener(lambda form: FakeResponse(SIGN_IN_PAGE, url=SIGN_IN_URL))
     with pytest.raises(SignInRequired):
